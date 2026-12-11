@@ -20,6 +20,30 @@ async function main() {
     const result = await service.createAllowance({ tokenOwner, spender, amount });
     console.log("Allowance created!");
     console.dir(result, { depth: null });
+  } else if (command === "transferFrom") {
+    const contractId = process.argv[3] ?? process.env.CONTRACT_ID;
+    const spender = process.argv[4] ?? process.env.SPENDER;
+    const allowanceCid = process.argv[5] ?? process.env.ALLOWANCE_CID;
+    const to = process.argv[6] ?? process.env.TRANSFER_TO;
+    const amount = process.argv[7] ?? process.env.TRANSFER_AMOUNT ?? "500000";
+
+    if (!contractId || !spender || !allowanceCid || !to) {
+      console.log(
+        "Usage: npx tsx src/allowance.ts transferFrom <tokenCid> <spender> <allowanceCid> <to> <amount>",
+      );
+      return;
+    }
+
+    console.log(`Transferring ${amount} cNGN from ${contractId} via allowance ${allowanceCid} to ${to}...`);
+    const result = await service.transferFrom({
+      contractId,
+      spender,
+      allowanceCid,
+      to,
+      amount,
+    });
+    console.log("TransferFrom successful!");
+    console.dir(result, { depth: null });
   } else {
     console.log("Listing active allowances...");
     const allowances = await service.getAllowances();

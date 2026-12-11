@@ -27,6 +27,14 @@ export interface TransferParams {
   amount: number | string;
 }
 
+export interface TransferFromParams {
+  contractId: string;
+  spender: string;
+  allowanceCid: string;
+  to: string;
+  amount: number | string;
+}
+
 export interface BurnParams {
   contractId: string;
   amount: number | string;
@@ -96,6 +104,24 @@ export class CNGNService {
       params.contractId,
       "Transfer",
       {
+        to: params.to,
+        transferAmt: params.amount.toString(),
+      },
+    );
+  }
+
+  /**
+   * Transfer cNGN tokens on behalf of the owner using a pre-approved Allowance (TransferFrom choice).
+   * Consumes contractId and spends from allowanceCid; creates a holding for `to` and returns change if partial.
+   */
+  async transferFrom(params: TransferFromParams) {
+    return this.client.exercise(
+      TEMPLATE_IDS.token,
+      params.contractId,
+      "TransferFrom",
+      {
+        spender: params.spender,
+        allowanceCid: params.allowanceCid,
         to: params.to,
         transferAmt: params.amount.toString(),
       },

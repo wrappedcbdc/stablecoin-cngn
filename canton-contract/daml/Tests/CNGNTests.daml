@@ -169,6 +169,16 @@ burn_rejectsWhenGloballyPaused = do
   submitMultiMustFail [holder, issuer] [] do
     exerciseCmd tokenCid BurnByUser with burnAmt = 100
 
+burn_rejectsWhenTokenIndividuallyPaused : Script ()
+burn_rejectsWhenTokenIndividuallyPaused = do
+  (issuer, holder, _, _) <- setupParties
+  _ <- createRegistries issuer [] [] []
+  tokenCid <- submit issuer do
+    createCmd CNGNToken with issuer; owner = holder; amount = 100; paused = True
+
+  submitMultiMustFail [holder, issuer] [] do
+    exerciseCmd tokenCid BurnByUser with burnAmt = 100
+
 -- ── CNGNToken: Pause / UnPause / Merge / RejectToken ────────────────────
 
 pause_unpause_roundTrip : Script ()
@@ -466,3 +476,192 @@ rejectAllowance_archivesAllowance = do
     createCmd Allowance with tokenOwner = issuer; spender = holder; amount = 100
 
   submit holder do exerciseCmd allowanceCid RejectAllowance
+
+-- ── CNGNToken: TransferFrom (spender-driven via Allowance) ───────────────
+
+transferFrom_fullAllowanceAndFullToken : Script ()
+transferFrom_fullAllowanceAndFullToken = do
+  (issuer, holder, recipient, _) <- setupParties
+  spender <- allocateParty "TransferFromSpender"
+  _ <- createRegistries issuer [] [] []
+  tokenCid <- submit issuer do
+    createCmd CNGNToken with issuer; owner = holder; amount = 100; paused = False
+  allowanceCid <- submit holder do
+    createCmd Allowance with tokenOwner = holder; spender; amount = 100
+
+  (newTokenCid, remainingAllowanceCid) <- submitMulti [spender, issuer] [] do
+    exerciseCmd tokenCid TransferFrom with
+      spender; allowanceCid; to = recipient; transferAmt = 100
+
+  remainingAllowanceCid === None
+  Some newToken <- queryContractId recipient newTokenCid
+  newToken.owner === recipient
+  newToken.amount === 100
+
+  holderTokens <- query @CNGNToken holder
+  holderTokens === []
+
+transferFrom_partialLeavesBothRemainders : Script ()
+transferFrom_partialLeavesBothRemainders = do
+  (issuer, holder, recipient, _) <- setupParties
+  spender <- allocateParty "TransferFromPartialSpender"
+  _ <- createRegistries issuer [] [] []
+  tokenCid <- submit issuer do
+    createCmd CNGNToken with issuer; owner = holder; amount = 100; paused = False
+  allowanceCid <- submit holder do
+    createCmd Allowance with tokenOwner = holder; spender; amount = 70
+
+  (newTokenCid, Some remainingAllowanceCid) <- submitMulti [spender, issuer] [] do
+    exerciseCmd tokenCid TransferFrom with
+      spender; allowanceCid; to = recipient; transferAmt = 40
+
+  Some newToken <- queryContractId recipient newTokenCid
+  newToken.owner === recipient
+  newToken.amount === 40
+
+  Some remainingAllowance <- queryContractId spender remainingAllowanceCid
+  remainingAllowance.amount === 30
+
+  holderTokens <- query @CNGNToken holder
+  map (\(_, tok) -> tok.amount) holderTokens === [60]
+
+transferFrom_rejectsInsufficientAllowance : Script ()
+transferFrom_rejectsInsufficientAllowance = do
+  (issuer, holder, recipient, _) <- setupParties
+  spender <- allocateParty "TransferFromLowAllowSpender"
+  _ <- createRegistries issuer [] [] []
+  tokenCid <- submit issuer do
+    createCmd CNGNToken with issuer; owner = holder; amount = 100; paused = False
+  allowanceCid <- submit holder do
+    createCmd Allowance with tokenOwner = holder; spender; amount = 30
+
+  submitMultiMustFail [spender, issuer] [] do
+    exerciseCmd tokenCid TransferFrom with
+      spender; allowanceCid; to = recipient; transferAmt = 50
+
+transferFrom_rejectsInsufficientBalance : Script ()
+transferFrom_rejectsInsufficientBalance = do
+  (issuer, holder, recipient, _) <- setupParties
+  spender <- allocateParty "TransferFromLowBalSpender"
+  _ <- createRegistries issuer [] [] []
+  tokenCid <- submit issuer do
+    createCmd CNGNToken with issuer; owner = holder; amount = 40; paused = False
+  allowanceCid <- submit holder do
+    createCmd Allowance with tokenOwner = holder; spender; amount = 100
+
+  submitMultiMustFail [spender, issuer] [] do
+    exerciseCmd tokenCid TransferFrom with
+      spender; allowanceCid; to = recipient; transferAmt = 60
+
+transferFrom_rejectsNonPositiveAmount : Script ()
+transferFrom_rejectsNonPositiveAmount = do
+  (issuer, holder, recipient, _) <- setupParties
+  spender <- allocateParty "TransferFromZeroSpender"
+  _ <- createRegistries issuer [] [] []
+  tokenCid <- submit issuer do
+    createCmd CNGNToken with issuer; owner = holder; amount = 100; paused = False
+  allowanceCid <- submit holder do
+    createCmd Allowance with tokenOwner = holder; spender; amount = 100
+
+  submitMultiMustFail [spender, issuer] [] do
+    exerciseCmd tokenCid TransferFrom with
+      spender; allowanceCid; to = recipient; transferAmt = 0
+
+transferFrom_rejectsMismatchedTokenOwner : Script ()
+transferFrom_rejectsMismatchedTokenOwner = do
+  (issuer, holder, recipient, otherOwner) <- setupParties
+  spender <- allocateParty "TransferFromWrongOwnerSpender"
+  _ <- createRegistries issuer [] [] []
+  tokenCid <- submit issuer do
+    createCmd CNGNToken with issuer; owner = holder; amount = 100; paused = False
+  allowanceCid <- submit otherOwner do
+    createCmd Allowance with tokenOwner = otherOwner; spender; amount = 100
+
+  submitMultiMustFail [spender, issuer] [] do
+    exerciseCmd tokenCid TransferFrom with
+      spender; allowanceCid; to = recipient; transferAmt = 50
+
+transferFrom_rejectsMismatchedSpender : Script ()
+transferFrom_rejectsMismatchedSpender = do
+  (issuer, holder, recipient, otherSpender) <- setupParties
+  spender <- allocateParty "TransferFromWrongSpender"
+  _ <- createRegistries issuer [] [] []
+  tokenCid <- submit issuer do
+    createCmd CNGNToken with issuer; owner = holder; amount = 100; paused = False
+  allowanceCid <- submit holder do
+    createCmd Allowance with tokenOwner = holder; spender = otherSpender; amount = 100
+
+  submitMultiMustFail [spender, issuer] [] do
+    exerciseCmd tokenCid TransferFrom with
+      spender; allowanceCid; to = recipient; transferAmt = 50
+
+transferFrom_rejectsWhenTokenIndividuallyPaused : Script ()
+transferFrom_rejectsWhenTokenIndividuallyPaused = do
+  (issuer, holder, recipient, _) <- setupParties
+  spender <- allocateParty "TransferFromPausedTokSpender"
+  _ <- createRegistries issuer [] [] []
+  tokenCid <- submit issuer do
+    createCmd CNGNToken with issuer; owner = holder; amount = 100; paused = True
+  allowanceCid <- submit holder do
+    createCmd Allowance with tokenOwner = holder; spender; amount = 100
+
+  submitMultiMustFail [spender, issuer] [] do
+    exerciseCmd tokenCid TransferFrom with
+      spender; allowanceCid; to = recipient; transferAmt = 50
+
+transferFrom_rejectsWhenGloballyPaused : Script ()
+transferFrom_rejectsWhenGloballyPaused = do
+  (issuer, holder, recipient, _) <- setupParties
+  spender <- allocateParty "TransferFromGlobalPauseSpender"
+  registries <- createRegistries issuer [] [] []
+  _ <- submit issuer do exerciseCmd registries.complianceCid PauseAll
+  tokenCid <- submit issuer do
+    createCmd CNGNToken with issuer; owner = holder; amount = 100; paused = False
+  allowanceCid <- submit holder do
+    createCmd Allowance with tokenOwner = holder; spender; amount = 100
+
+  submitMultiMustFail [spender, issuer] [] do
+    exerciseCmd tokenCid TransferFrom with
+      spender; allowanceCid; to = recipient; transferAmt = 50
+
+transferFrom_rejectsBlacklistedOwner : Script ()
+transferFrom_rejectsBlacklistedOwner = do
+  (issuer, holder, recipient, _) <- setupParties
+  spender <- allocateParty "TransferFromBlOwnerSpender"
+  _ <- createRegistries issuer [holder] [] []
+  tokenCid <- submit issuer do
+    createCmd CNGNToken with issuer; owner = holder; amount = 100; paused = False
+  allowanceCid <- submit holder do
+    createCmd Allowance with tokenOwner = holder; spender; amount = 100
+
+  submitMultiMustFail [spender, issuer] [] do
+    exerciseCmd tokenCid TransferFrom with
+      spender; allowanceCid; to = recipient; transferAmt = 50
+
+transferFrom_rejectsBlacklistedSpender : Script ()
+transferFrom_rejectsBlacklistedSpender = do
+  (issuer, holder, recipient, _) <- setupParties
+  spender <- allocateParty "TransferFromBlSpender"
+  _ <- createRegistries issuer [spender] [] []
+  tokenCid <- submit issuer do
+    createCmd CNGNToken with issuer; owner = holder; amount = 100; paused = False
+  allowanceCid <- submit holder do
+    createCmd Allowance with tokenOwner = holder; spender; amount = 100
+
+  submitMultiMustFail [spender, issuer] [] do
+    exerciseCmd tokenCid TransferFrom with
+      spender; allowanceCid; to = recipient; transferAmt = 50
+
+transferFrom_rejectsBlacklistedReceiver : Script ()
+transferFrom_rejectsBlacklistedReceiver = do
+  (issuer, holder, recipient, _) <- setupParties
+  spender <- allocateParty "TransferFromBlRecipSpender"
+  _ <- createRegistries issuer [recipient] [] []
+  tokenCid <- submit issuer do
+    createCmd CNGNToken with issuer; owner = holder; amount = 100; paused = False
+  allowanceCid <- submit holder do
+    createCmd Allowance with tokenOwner = holder; spender; amount = 100
+
+  submitMultiMustFail [spender, issuer] [] do
+    exerciseCmd tokenCid TransferFrom with
+      spender; allowanceCid; to = recipient; transferAmt = 50

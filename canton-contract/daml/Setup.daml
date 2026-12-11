@@ -3,6 +3,9 @@ module Setup where
 import Admin
 import CNGN ()
 import Forwarder
+import DA.Action (when)
+import DA.List (find)
+import DA.Optional (isNone)
 import Daml.Script
 
 data Parties = Parties
@@ -11,49 +14,85 @@ data Parties = Parties
     minter  : Party
     relayer : Party
 
+ensureParty : Text -> Script Party
+ensureParty hint = do
+  known <- listKnownParties
+  case find (\pd -> pd.displayName == Some hint) known of
+    Some pd -> return pd.party
+    None    -> allocatePartyWithHint hint (PartyIdHint hint)
+
+-- Production-safe, idempotent initialization: creates Owner and Relayer
+-- and the core registries without seeding any placeholder minter or
+-- live mint grant.
 initialize : Script ()
 initialize = do
-  owner   <- allocatePartyWithHint "Owner"   (PartyIdHint "Owner")
-  minter  <- allocatePartyWithHint "Minter"  (PartyIdHint "Minter")
-  relayer <- allocatePartyWithHint "Relayer" (PartyIdHint "Relayer")
+  owner   <- ensureParty "Owner"
+  relayer <- ensureParty "Relayer"
 
   -- Compliance registry: blacklist and global pause, owned by the issuer.
-  _ <- submit owner do
-    createCmd AdminState with
-      owner        = owner
-      blackListed  = []
-      globalPaused = False
+  existingAdmin <- queryContractKey @AdminState owner owner
+  when (isNone existingAdmin) do
+    _ <- submit owner do
+      createCmd AdminState with
+        owner        = owner
+        blackListed  = []
+        globalPaused = False
+    return ()
 
-  -- Mint registry: who may mint, and their outstanding grants.
-  mintCid <- submit owner do
-    createCmd MintRegistry with
-      owner      = owner
-      canMint    = [owner]   -- owner can mint initially
-      mintGrants = []
-
-  mintCid <- submit owner do
-    exerciseCmd mintCid AddCanMint with user = minter
-
-  _ <- submit owner do
-    exerciseCmd mintCid AddMintGrant with
-      user = minter; proposalId = "setup-demo-proposal"; amount = 1_000_000
+  -- Mint registry: empty grants by default (no seeded placeholder minter).
+  existingMint <- queryContractKey @MintRegistry owner owner
+  when (isNone existingMint) do
+    _ <- submit owner do
+      createCmd MintRegistry with
+        owner      = owner
+        canMint    = [owner]   -- owner can mint initially
+        mintGrants = []
+    return ()
 
   -- Forwarder registry: relayer allowlist.
-  _ <- submit owner do
-    createCmd ForwarderRegistry with
-      owner      = owner
-      canForward = [relayer]
+  existingForwarder <- queryContractKey @ForwarderRegistry owner owner
+  when (isNone existingForwarder) do
+    _ <- submit owner do
+      createCmd ForwarderRegistry with
+        owner      = owner
+        canForward = [relayer]
+    return ()
 
   -- Trusted contract registry.
-  _ <- submit owner do
-    createCmd TrustedContractRegistry with
-      owner            = owner
-      trustedContracts = []
+  existingTrust <- queryContractKey @TrustedContractRegistry owner owner
+  when (isNone existingTrust) do
+    _ <- submit owner do
+      createCmd TrustedContractRegistry with
+        owner            = owner
+        trustedContracts = []
+    return ()
 
-  -- Nonce tracker for the minter's forward requests (replay protection).
-  submit minter do
-    createCmd NonceTracker with
-      owner = minter
-      nonce = 0
+  return ()
+
+-- Local/staging demo fixture: runs initialize and additionally seeds a
+-- demo Minter party with a 1,000,000 grant and NonceTracker. Blocked in
+-- ENV=prod by the Makefile.
+initializeDemo : Script ()
+initializeDemo = do
+  initialize
+  owner  <- ensureParty "Owner"
+  minter <- ensureParty "Minter"
+
+  Some (mintCid, mintReg) <- queryContractKey @MintRegistry owner owner
+  when (minter `notElem` mintReg.canMint) do
+    mintCid2 <- submit owner do
+      exerciseCmd mintCid AddCanMint with user = minter
+    _ <- submit owner do
+      exerciseCmd mintCid2 AddMintGrant with
+        user = minter; proposalId = "setup-demo-proposal"; amount = 1_000_000
+    return ()
+
+  existingNonce <- queryContractKey @NonceTracker minter minter
+  when (isNone existingNonce) do
+    _ <- submit minter do
+      createCmd NonceTracker with
+        owner = minter
+        nonce = 0
+    return ()
 
   return ()

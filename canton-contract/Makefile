@@ -22,7 +22,9 @@ LEDGER_PORT      := $(word 2,$(subst :, ,$(CANTON_LEDGER_URL)))
 
 PROJECT_ROOT     := $(shell pwd)
 CANTON_CONF      ?= $(PROJECT_ROOT)/config/canton.$(ENV).conf
-DAR_NAME         := cngn-1.0.0.dar
+PKG_NAME         := $(shell awk -F': *' '/^name:/ {print $$2}' $(PROJECT_ROOT)/daml.yaml | awk '{print $$1}')
+PKG_VERSION      := $(shell awk -F': *' '/^version:/ {print $$2}' $(PROJECT_ROOT)/daml.yaml | awk '{print $$1}')
+DAR_NAME         := $(PKG_NAME)-$(PKG_VERSION).dar
 DAR              := $(PROJECT_ROOT)/.daml/dist/$(DAR_NAME)
 SANDBOX_PID_FILE := /tmp/canton-cngn.pid
 SANDBOX_LOG_FILE := /tmp/canton-cngn-sandbox.log
@@ -82,6 +84,7 @@ help:
 build:
 	@echo "==> Building DAR (ENV=$(ENV))..."
 	daml build
+	@test -f "$(DAR)" || { echo "[ERROR] Expected DAR not found: $(DAR)" >&2; exit 1; }
 	@echo "==> DAR ready: $(DAR)"
 
 $(DAR): build
@@ -154,13 +157,27 @@ upload: $(DAR)
 # ── Setup script ──────────────────────────────────────────
 .PHONY: setup
 setup: $(DAR)
-	@echo "==> Running Setup:initialize..."
+	@echo "==> Running Setup:initialize (ENV=$(ENV))..."
 	daml script \
 		--dar "$(DAR)" \
 		--script-name "Setup:initialize" \
 		--ledger-host "$(LEDGER_HOST)" \
 		--ledger-port "$(LEDGER_PORT)"
 	@echo "==> Setup complete."
+
+.PHONY: setup-demo
+setup-demo: $(DAR)
+	@if [ "$(ENV)" = "prod" ]; then \
+		echo "[ERROR] setup-demo is disabled for ENV=prod" >&2; \
+		exit 1; \
+	fi
+	@echo "==> Running Setup:initializeDemo (ENV=$(ENV))..."
+	daml script \
+		--dar "$(DAR)" \
+		--script-name "Setup:initializeDemo" \
+		--ledger-host "$(LEDGER_HOST)" \
+		--ledger-port "$(LEDGER_PORT)"
+	@echo "==> Demo setup complete."
 
 # ── Ledger inspection ───────────────────────────────────────
 .PHONY: list-parties
@@ -247,8 +264,8 @@ test:
 
 .PHONY: lint
 lint:
-	@echo "==> Running daml lint..."
-	daml lint
+	@echo "==> Running daml damlc lint..."
+	daml damlc lint daml/*.daml daml/Tests/*.daml
 
 # ── Cleanup ───────────────────────────────────────────────
 .PHONY: clean
