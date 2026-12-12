@@ -4,6 +4,7 @@ import DA.Assert
 import Daml.Script
 import Admin
 import CNGN
+import Setup qualified
 import Tests.Common
 
 -- ── User flow: hold, transfer, burn ──────────────────────────────────────
@@ -156,17 +157,15 @@ adminFlow_blacklistIsTheOneStopEmergencyControl = do
   (minter `elem` forwarderRegistry.canForward) === False
   (minter `elem` trustRegistry.trustedContracts) === False
 
--- ── cNGN flow: mint, approve, burn ───────────────────────────────────────
+-- ── cNGN flow: mint, approve, transferFrom, burn ─────────────────────────
 --
--- Mint via the propose/execute pair, stand up an approve/spend record on
--- the resulting balance's controlling party, spend part of it, then burn
--- the underlying holding. Allowance is a standalone approval ledger in
--- this package (there is no TransferFrom choice that debits a CNGNToken
--- against it yet), so "approve" here exercises Allowance's own lifecycle
--- rather than an actual token movement.
+-- Mint via the propose/execute pair, approve a spender with an Allowance,
+-- have the spender move part of the minted holding via TransferFrom, then
+-- burn the remaining balance.
 cngnFlow_mintApproveBurn : Script ()
 cngnFlow_mintApproveBurn = do
   (issuer, holder, spender, minter) <- setupParties
+  recipient <- allocateParty "CNGNFlowRecipient"
   _ <- createRegistries issuer [] [minter] [(minter, "cngnflow-mint", 300)]
   proposalCid <- submit issuer do
     createCmd MintProposal with
@@ -178,20 +177,34 @@ cngnFlow_mintApproveBurn = do
   Some minted <- queryContractId holder mintedCid
   minted.amount === 300
 
-  -- Approve: the holder grants a spender an allowance against their
-  -- account record.
+  -- Approve: the holder grants a spender an allowance.
   allowanceCid <- submit holder do
     createCmd Allowance with tokenOwner = holder; spender; amount = 100
 
-  -- Spend: the spender draws down part of the approved allowance.
-  Some remainingAllowanceCid <- submit spender do
-    exerciseCmd allowanceCid SpendAllowance with spendAmt = 60
+  -- TransferFrom: the spender moves 60 cNGN to recipient, leaving 40
+  -- allowance and 240 holding for holder.
+  (transferredCid, Some remainingAllowanceCid) <- submitMulti [spender, issuer] [] do
+    exerciseCmd mintedCid TransferFrom with
+      spender; allowanceCid; to = recipient; transferAmt = 60
+
+  Some transferred <- queryContractId recipient transferredCid
+  transferred.owner === recipient
+  transferred.amount === 60
+
   Some remainingAllowance <- queryContractId spender remainingAllowanceCid
   remainingAllowance.amount === 40
 
-  -- Burn: the holder redeems (destroys) their underlying cNGN balance.
+  -- Burn: the holder redeems (destroys) their remaining 240 cNGN balance.
+  [(holderRemainderCid, _)] <- query @CNGNToken holder
   submitMulti [holder, issuer] [] do
-    exerciseCmd mintedCid BurnByUser with burnAmt = 300
+    exerciseCmd holderRemainderCid BurnByUser with burnAmt = 240
 
   finalBalance <- query @CNGNToken holder
   finalBalance === []
+
+-- Re-running Setup.initialize on the same ledger is idempotent and does
+-- not abort on already-allocated parties or existing keyed registries.
+setupFlow_initializeIsIdempotent : Script ()
+setupFlow_initializeIsIdempotent = do
+  Setup.initialize
+  Setup.initialize

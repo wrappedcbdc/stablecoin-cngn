@@ -41,12 +41,48 @@ template CNGNToken
           owner  = to
           amount = transferAmt
 
+    -- Transfer tokens on behalf of owner using a pre-approved Allowance
+    choice TransferFrom : (ContractId CNGNToken, Optional (ContractId Allowance))
+      with
+        spender      : Party
+        allowanceCid : ContractId Allowance
+        to           : Party
+        transferAmt  : Int
+      controller spender, issuer
+      do
+        assertMsg "Contract is paused" (not paused)
+        assertMsg "Transfer amount must be positive" (transferAmt > 0)
+        assertMsg "Insufficient balance" (transferAmt <= amount)
+
+        (_, admin) <- fetchByKey @AdminState issuer
+        assertMsg "Token is globally paused" (not admin.globalPaused)
+        assertMsg "Owner is blacklisted"    (owner   `notElem` admin.blackListed)
+        assertMsg "Spender is blacklisted"  (spender `notElem` admin.blackListed)
+        assertMsg "Receiver is blacklisted" (to      `notElem` admin.blackListed)
+
+        allowance <- fetch allowanceCid
+        assertMsg "Allowance tokenOwner mismatch" (allowance.tokenOwner == owner)
+        assertMsg "Allowance spender mismatch"    (allowance.spender == spender)
+
+        remainingAllowanceCid <- exercise allowanceCid SpendAllowance with spendAmt = transferAmt
+
+        -- Return change to token owner if partial transfer
+        when (transferAmt < amount) do
+          create this with amount = amount - transferAmt
+          return ()
+
+        transferredCid <- create this with
+          owner  = to
+          amount = transferAmt
+        return (transferredCid, remainingAllowanceCid)
+
     -- Burn: holder destroys their tokens
     choice BurnByUser : ()
       with
         burnAmt : Int
       controller owner, issuer
       do
+        assertMsg "Contract is paused" (not paused)
         assertMsg "Burn amount must be positive" (burnAmt > 0)
         assertMsg "Insufficient balance" (burnAmt <= amount)
 
